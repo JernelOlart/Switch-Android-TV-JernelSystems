@@ -140,6 +140,9 @@ document.addEventListener('DOMContentLoaded', () => {
     btnInstallProjectivy: document.getElementById('btnInstallProjectivy'),
     spinnerProjectivy: document.getElementById('spinnerProjectivy'),
     textProjectivy: document.getElementById('textProjectivy'),
+    projectivyLauncherStatus: document.getElementById('projectivyLauncherStatus'),
+    btnSetProjectivyHome: document.getElementById('btnSetProjectivyHome'),
+    btnRestoreHomeLauncher: document.getElementById('btnRestoreHomeLauncher'),
     btnRamLimitList: document.querySelectorAll('.btn-ram-limit'),
 
     // Terminal Shell
@@ -387,6 +390,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (targetId === 'tab-adblock' && state.connectedDevice) {
         fetchAdblockStatus();
+      }
+      if (targetId === 'tab-tweaks' && state.connectedDevice) {
+        loadProjectivyLauncherStatus();
       }
       if (targetId === 'tab-airplay' && state.connectedDevice) {
         checkAirPlayStatus();
@@ -719,8 +725,15 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const data = await res.json();
       if (data.success) {
-        showToast('¡Emparejamiento exitoso! Ahora puedes conectarte.', 'success');
         el.inputManualIp.value = ip;
+        if (data.connectPort) el.inputManualPort.value = data.connectPort;
+        if (data.connected) {
+          showToast(data.message || 'TV vinculada y conectada', 'success');
+          await fetchStatus();
+          loadDeviceHistory();
+        } else {
+          showToast(data.message || 'Vinculación exitosa; falta conectar la TV', 'info');
+        }
       } else {
         showToast(data.message || 'Error en emparejamiento', 'error');
       }
@@ -987,6 +1000,42 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('Error en petición al servidor', 'error');
     }
   }
+
+  const btnConfigureSnapTubeLinks = document.getElementById('btnConfigureSnapTubeLinks');
+  const snapTubeLinksNote = document.getElementById('snapTubeLinksNote');
+  btnConfigureSnapTubeLinks.addEventListener('click', async () => {
+    if (!state.connectedDevice) return showToast('Conecta tu Android TV primero', 'error');
+    btnConfigureSnapTubeLinks.disabled = true;
+    snapTubeLinksNote.classList.add('hidden');
+    showToast('Comprobando compatibilidad de SnapTube...', 'info');
+    try {
+      const res = await fetch('/api/device/youtube-links/snaptube', { method: 'POST' });
+      const data = await res.json();
+      let message;
+      if (data.reason === 'not-installed') {
+        message = 'No encontré SmartTube ni SnapTube instalados. Instala una de esas apps y vuelve a comprobar.';
+      } else if (data.reason === 'device-unavailable') {
+        message = 'La TV aparece conectada, pero ADB la reporta offline y no pudo leer sus apps. Desconéctala y vuelve a conectarla desde el radar o el historial; después repite la comprobación.';
+      } else if (data.reason === 'unsupported-link') {
+        message = `${(data.packages || []).join(', ')} está instalada, pero no aparece como app compatible con ese enlace de YouTube.`;
+      } else if (data.reason === 'probe-failed') {
+        message = 'Esta versión de Android TV no permitió comprobar qué apps aceptan el enlace. No cambié la configuración.';
+      } else if (data.reason === 'settings-opened') {
+        message = `${data.appName || 'La app'} sí declara compatibilidad. En la TV activa “Abrir enlaces compatibles” si aparece y vuelve atrás para probar una recomendación.`;
+      } else {
+        message = data.error || 'No se pudo abrir la configuración de enlaces de SnapTube.';
+      }
+      snapTubeLinksNote.textContent = message;
+      snapTubeLinksNote.classList.remove('hidden');
+      showToast(data.reason === 'settings-opened' ? 'Ajustes de enlaces abiertos en la TV' : message, data.reason === 'settings-opened' ? 'success' : 'info');
+    } catch (e) {
+      snapTubeLinksNote.textContent = 'No se pudo comprobar SnapTube. Revisa que la TV siga conectada.';
+      snapTubeLinksNote.classList.remove('hidden');
+      showToast('Error al comprobar enlaces de SnapTube', 'error');
+    } finally {
+      btnConfigureSnapTubeLinks.disabled = false;
+    }
+  });
 
   // Filtros de Paquetes
   el.filterPills.forEach(pill => {
@@ -1585,6 +1634,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.success) {
         showToast(data.message, 'success');
         el.textProjectivy.innerText = '¡Projectivy Launcher Instalado!';
+        await loadProjectivyLauncherStatus();
       } else {
         showToast(data.message || 'Error al instalar Projectivy', 'error');
         el.textProjectivy.innerText = 'Instalar Projectivy Launcher';
@@ -1597,6 +1647,68 @@ document.addEventListener('DOMContentLoaded', () => {
       el.spinnerProjectivy.classList.add('hidden');
     }
   });
+
+  async function loadProjectivyLauncherStatus() {
+    if (!state.connectedDevice) {
+      el.projectivyLauncherStatus.innerText = 'Conecta la TV para consultar qué launcher está activo.';
+      el.btnSetProjectivyHome.disabled = true;
+      el.btnRestoreHomeLauncher.disabled = true;
+      return;
+    }
+    try {
+      const res = await fetch('/api/device/launcher');
+      const data = await res.json();
+      if (!data.success) {
+        el.projectivyLauncherStatus.innerText = data.reason === 'no-device'
+          ? 'Conecta la TV para consultar el launcher.'
+          : 'No pude leer el launcher activo de la TV.';
+        return;
+      }
+      el.projectivyLauncherStatus.innerText = data.isProjectivyDefault
+        ? 'Launcher activo: Projectivy.'
+        : `Launcher activo: ${data.currentName || data.current || 'desconocido'}.`;
+      el.btnSetProjectivyHome.disabled = !data.projectivyAvailable || data.isProjectivyDefault;
+      el.btnRestoreHomeLauncher.disabled = !data.isProjectivyDefault;
+      el.btnInstallProjectivy.disabled = !!data.projectivyAvailable;
+      if (!data.projectivyAvailable) {
+        el.projectivyLauncherStatus.innerText += ' Instala Projectivy primero.';
+        el.textProjectivy.innerText = 'Instalar Projectivy Launcher';
+      } else if (!data.projectivyInstalled) {
+        el.projectivyLauncherStatus.innerText += ' Projectivy está en otro perfil; el botón lo habilitará en el perfil activo.';
+        el.textProjectivy.innerText = 'Projectivy disponible';
+      } else {
+        el.textProjectivy.innerText = 'Projectivy instalado';
+      }
+    } catch (e) {
+      el.projectivyLauncherStatus.innerText = 'No se pudo consultar el estado del launcher.';
+    }
+  }
+
+  async function changeHomeLauncher(action) {
+    if (!state.connectedDevice) return showToast('Conecta tu Android TV primero', 'error');
+    if (action === 'projectivy' && !confirm('Projectivy reemplazará la pantalla de inicio de Google TV. Puedes volver al launcher anterior desde este panel. ¿Continuar?')) return;
+
+    el.btnSetProjectivyHome.disabled = true;
+    el.btnRestoreHomeLauncher.disabled = true;
+    showToast(action === 'projectivy' ? 'Configurando Projectivy como Inicio...' : 'Restaurando el launcher anterior...', 'info');
+    try {
+      const res = await fetch('/api/device/launcher', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      el.projectivyLauncherStatus.innerText = data.message || 'Estado del launcher actualizado.';
+      showToast(data.message || 'No se pudo cambiar el launcher', data.success ? 'success' : 'error');
+      await loadProjectivyLauncherStatus();
+    } catch (e) {
+      el.projectivyLauncherStatus.innerText = 'Falló el cambio de launcher. Comprueba que ADB siga conectado.';
+      showToast('Error al cambiar el launcher', 'error');
+    }
+  }
+
+  el.btnSetProjectivyHome.addEventListener('click', () => changeHomeLauncher('projectivy'));
+  el.btnRestoreHomeLauncher.addEventListener('click', () => changeHomeLauncher('restore'));
 
   // Límite de RAM / Procesos de Background
   el.btnRamLimitList.forEach(btn => {

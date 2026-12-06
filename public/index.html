@@ -203,7 +203,7 @@
             </div>
             <div class="pairing-body collapsed" id="pairingBody">
               <p class="hint-text">
-                En tu TV: Ajustes > Opciones de desarrollador > Depuración inalámbrica > "Emparejar dispositivo con código".
+                En tu TV: Ajustes > Opciones de desarrollador > Depuración inalámbrica > "Emparejar dispositivo con código". El puerto del código solo sirve para vincular; NeoSwitch detectará el puerto ADB de conexión por separado.
               </p>
               <div class="pairing-grid">
                 <div>
@@ -415,6 +415,13 @@
           <button class="btn btn-danger-ghost" id="btnAutoDebloat">
             <span>Deshabilitar Bloatware Seguro</span>
           </button>
+        </div>
+
+        <div class="panel-box" style="margin: 0 0 18px; padding: 18px 20px;">
+          <h3 style="margin: 0 0 6px;">Enlaces de YouTube → SmartTube / SnapTube</h3>
+          <p style="margin: 0 0 12px;">Comprueba si SmartTube o SnapTube acepta enlaces de YouTube en esta TV. Si la app es compatible, abre sus ajustes de enlaces para que Android te permita activarla.</p>
+          <button class="btn btn-sm btn-cyan" id="btnConfigureSnapTubeLinks">Comprobar y configurar</button>
+          <p class="tweak-note hidden" id="snapTubeLinksNote" style="margin: 12px 0 0;"></p>
         </div>
 
         <!-- Zona de Instalación de APK (Drag & Drop) -->
@@ -671,6 +678,12 @@
                 <span class="btn-spinner hidden" id="spinnerProjectivy"></span>
                 <span id="textProjectivy">Instalar Projectivy Launcher</span>
               </button>
+              <p class="tweak-note" id="projectivyLauncherStatus">Conecta la TV para consultar qué launcher está activo.</p>
+              <p class="tweak-note">Projectivy reemplaza la pantalla de inicio de Google TV y sus recomendaciones. SmartTube aparecerá como app para que la agregues a favoritos desde Projectivy; las tarjetas originales no se redirigen.</p>
+              <div class="button-toggle-group">
+                <button class="btn btn-sm btn-cyan" id="btnSetProjectivyHome">Usar Projectivy como Inicio</button>
+                <button class="btn btn-sm btn-outline" id="btnRestoreHomeLauncher">Restaurar launcher anterior</button>
+              </div>
             </div>
           </div>
 

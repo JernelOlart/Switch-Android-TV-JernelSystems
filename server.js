@@ -160,8 +160,35 @@ app.post('/api/pair', async (req, res) => {
   if (!ip || !port || !code) {
     return res.status(400).json({ error: 'IP, puerto y código de 6 dígitos son obligatorios' });
   }
-  const result = await adbManager.pair(ip.trim(), port, code.trim());
-  res.json(result);
+  const cleanIp = ip.trim();
+  const pairing = await adbManager.pair(cleanIp, port, code.trim());
+  if (!pairing.success) return res.json(pairing);
+
+  // Android anuncia un puerto de emparejamiento y otro para la conexión ADB.
+  // Tras vincular, descubre el segundo por mDNS y conecta sin pedirlo al usuario.
+  const connectPort = await adbManager.findWirelessConnectPort(cleanIp);
+  if (!connectPort) {
+    return res.json({
+      ...pairing,
+      connected: false,
+      message: 'Vinculación exitosa. No pude detectar el puerto ADB de conexión; consulta el puerto de la pantalla principal de Depuración inalámbrica.'
+    });
+  }
+
+  const connection = await adbManager.connect(cleanIp, connectPort);
+  if (connection.success) {
+    const info = await adbManager.getDeviceInfo();
+    deviceHistory.add({ ip: cleanIp, port: connectPort, target: connection.target, info });
+    broadcast('device_connected', { target: connection.target, info });
+  }
+  res.json({
+    ...pairing,
+    connected: connection.success,
+    connectPort,
+    message: connection.success
+      ? `Vinculación y conexión exitosas por ${cleanIp}:${connectPort}`
+      : `Vinculación exitosa, pero falló la conexión al puerto ${connectPort}: ${connection.message || 'sin respuesta'}`
+  });
 });
 
 // 8. Información del Dispositivo
@@ -173,11 +200,41 @@ app.get('/api/device/info', async (req, res) => {
   res.json({ info });
 });
 
+// Estado y cambio reversible de la app de Inicio (launcher).
+app.get('/api/device/launcher', async (req, res) => {
+  try {
+    const status = await adbManager.getHomeLauncherStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/device/launcher', async (req, res) => {
+  try {
+    const result = await adbManager.setHomeLauncher(req.body?.action);
+    if (result.success) broadcast('home_launcher_changed', result);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 9. Paquetes / Aplicaciones
 app.get('/api/device/packages', async (req, res) => {
   try {
     const packages = await adbManager.getPackages();
     res.json({ total: packages.length, packages });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Comprueba si SnapTube declara un handler para enlaces web de YouTube y abre sus ajustes de enlaces.
+app.post('/api/device/youtube-links/snaptube', async (req, res) => {
+  try {
+    const result = await adbManager.configureYoutubeLinksForSnapTube();
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

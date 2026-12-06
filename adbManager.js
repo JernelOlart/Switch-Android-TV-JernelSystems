@@ -11,6 +11,8 @@ const DOT_HOST_RE = /^(?=.{1,253}$)(?!-)[a-zA-Z0-9-]{1,63}(?:\.(?!-)[a-zA-Z0-9-]
 // Solo se instala cuando el equipo tiene root + Magisk.
 const DNS_BOOT_SCRIPT_PATH = '/data/adb/service.d/neoswitch-dns.sh';
 const DNS_BOOT_SCRIPT_MARKER = 'NeoSwitch TV - DNS anti-anuncios persistente';
+const LAUNCHER_STATE_PATH = path.join(__dirname, 'data', 'launcher-state.json');
+const PROJECTIVY_HOME_COMPONENT = 'com.spocky.projengmenu/.ui.home.MainActivity';
 
 const DNS_PROVIDERS = {
   adguard: 'dns.adguard-dns.com',
@@ -142,6 +144,110 @@ class AdbManager {
       return { success: true, message: res.stdout };
     }
     return { success: false, message: res.stdout || res.stderr || 'Fallo de emparejamiento' };
+  }
+
+  async findWirelessConnectPort(ip) {
+    const result = await this.execute(['mdns', 'services']);
+    if (!result.success) return null;
+    for (const line of (result.stdout || '').split('\n')) {
+      if (!line.includes('_adb-tls-connect._tcp')) continue;
+      const endpoint = line.match(/\b((?:\d{1,3}\.){3}\d{1,3}):(\d+)\b/);
+      if (endpoint && endpoint[1] === ip) return Number(endpoint[2]);
+    }
+    return null;
+  }
+
+  async getHomeLauncherStatus(target = null) {
+    const dev = target || this.connectedDevice || await this.ensureDevice();
+    if (!dev) return { success: false, reason: 'no-device' };
+
+    const [home, activePackages, availablePackages] = await Promise.all([
+      this.shell('cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME', dev),
+      this.shell('pm list packages --user 0', dev),
+      this.shell('pm list packages -u', dev)
+    ]);
+    const current = (home.stdout || '').split('\n').map(line => line.trim())
+      .filter(line => /^[A-Za-z0-9._]+\/[A-Za-z0-9._$]+$/.test(line)).pop() || null;
+    const projectivyInstalled = (activePackages.stdout || '').split('\n')
+      .some(line => line.trim() === 'package:com.spocky.projengmenu');
+    const projectivyAvailable = (availablePackages.stdout || '').split('\n')
+      .some(line => line.trim() === 'package:com.spocky.projengmenu');
+    return {
+      success: home.success && activePackages.success && availablePackages.success,
+      current,
+      currentName: current?.startsWith('com.spocky.projengmenu/') ? 'Projectivy' : current?.startsWith('com.google.android.apps.tv.launcherx/') ? 'Google TV' : current,
+      projectivyInstalled,
+      projectivyAvailable,
+      projectivyComponent: PROJECTIVY_HOME_COMPONENT,
+      isProjectivyDefault: current === PROJECTIVY_HOME_COMPONENT
+    };
+  }
+
+  async setHomeLauncher(action, target = null) {
+    const dev = target || this.connectedDevice || await this.ensureDevice();
+    if (!dev) return { success: false, reason: 'no-device', message: 'Conecta la TV primero.' };
+
+    const status = await this.getHomeLauncherStatus(dev);
+    if (!status.success) return { success: false, reason: 'status-failed', message: 'No pude leer el launcher actual de la TV.' };
+
+    let state = {};
+    try {
+      state = JSON.parse(fs.readFileSync(LAUNCHER_STATE_PATH, 'utf8'));
+    } catch (_) {}
+
+    let component;
+    if (action === 'projectivy') {
+      if (!status.projectivyAvailable) {
+        return { success: false, reason: 'not-installed', message: 'Projectivy no está instalado en el perfil activo.' };
+      }
+      if (!status.projectivyInstalled) {
+        const enabled = await this.shell('cmd package install-existing --user 0 com.spocky.projengmenu', dev);
+        if (!enabled.success) {
+          return { success: false, reason: 'profile-enable-failed', message: enabled.stderr || enabled.stdout || 'No pude habilitar Projectivy en el perfil activo.' };
+        }
+      }
+      component = PROJECTIVY_HOME_COMPONENT;
+      if (!status.isProjectivyDefault && status.current) {
+        state[dev] = { previousHome: status.current };
+        fs.mkdirSync(path.dirname(LAUNCHER_STATE_PATH), { recursive: true });
+        fs.writeFileSync(LAUNCHER_STATE_PATH, JSON.stringify(state, null, 2));
+      }
+    } else if (action === 'restore') {
+      component = state[dev]?.previousHome;
+      if (!component) {
+        const homeApps = await this.shell('cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME', dev);
+        const candidates = [...(homeApps.stdout || '').matchAll(/([A-Za-z0-9._]+\/[A-Za-z0-9._$]+)/g)].map(match => match[1]);
+        component = candidates.find(candidate => candidate.startsWith('com.google.android.apps.tv.launcherx/'))
+          || candidates.find(candidate => candidate.startsWith('com.google.android.tvlauncher/'));
+      }
+      if (!component || !/^[A-Za-z0-9._]+\/[A-Za-z0-9._$]+$/.test(component)) {
+        return { success: false, reason: 'no-previous-home', message: 'No hay un launcher anterior guardado para restaurar.' };
+      }
+    } else {
+      return { success: false, reason: 'invalid-action', message: 'Acción de launcher no reconocida.' };
+    }
+
+    const changed = await this.shell(`cmd package set-home-activity --user 0 ${component}`, dev);
+    if (!changed.success) {
+      await this.shell('am start -a android.settings.HOME_SETTINGS', dev);
+      return { success: false, reason: 'manual-selection', message: 'Android abrió los ajustes de Inicio para elegir el launcher.' };
+    }
+
+    await this.shell('am start -a android.intent.action.MAIN -c android.intent.category.HOME', dev);
+    const updated = await this.getHomeLauncherStatus(dev);
+    if (action === 'restore' && updated.success) {
+      delete state[dev];
+      fs.writeFileSync(LAUNCHER_STATE_PATH, JSON.stringify(state, null, 2));
+    }
+    return {
+      success: updated.success && updated.current === component,
+      reason: updated.current === component ? 'updated' : 'verification-failed',
+      previous: status.current,
+      ...updated,
+      message: updated.current === component
+        ? action === 'projectivy' ? 'Projectivy quedó como pantalla de inicio.' : 'Se restauró la pantalla de inicio anterior.'
+        : 'Android no confirmó el cambio. Revisa el selector de pantalla de inicio.'
+    };
   }
 
   async shell(command, target = null) {
@@ -371,6 +477,49 @@ class AdbManager {
 
   async launchApp(pkg, target = null) {
     return await this.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`, target);
+  }
+
+  async configureYoutubeLinksForSnapTube(target = null) {
+    const dev = target || this.connectedDevice;
+    if (!dev) throw new Error('No hay dispositivo conectado');
+
+    const installed = await this.shell('pm list packages', dev);
+    if (!installed.success) {
+      return { success: false, reason: 'device-unavailable', error: installed.stderr || installed.stdout || 'La TV no respondió a ADB.', packages: [] };
+    }
+    const packages = (installed.stdout || '').split('\n')
+      .map(line => line.replace(/^package:/, '').trim())
+      .filter(pkg => /snap.?tube/i.test(pkg) || /^org\.smarttube(?:\.|$)/i.test(pkg));
+    if (!packages.length) {
+      return { success: false, reason: 'not-installed', packages: [] };
+    }
+
+    const probe = await this.shell(
+      `cmd package query-activities --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'`, dev
+    );
+    if (!probe.success) {
+      return { success: false, reason: 'probe-failed', packages, error: probe.stderr || probe.stdout };
+    }
+    const handlersOutput = `${probe.stdout || ''}\n${probe.stderr || ''}`;
+    const handlers = [...new Set((handlersOutput.match(/(?:[A-Za-z0-9_]+\.)+[A-Za-z0-9_]+\/[A-Za-z0-9_.$]+/g) || [])
+      .map(component => component.split('/')[0]))];
+    const matchingPackage = packages.find(pkg => handlers.includes(pkg));
+    if (!matchingPackage) {
+      return { success: true, reason: 'unsupported-link', packages, handlers };
+    }
+
+    const settings = await this.shell(
+      `am start -a android.settings.APP_OPEN_BY_DEFAULT_SETTINGS -d 'package:${matchingPackage}'`, dev
+    );
+    return {
+      success: !!settings.success,
+      reason: settings.success ? 'settings-opened' : 'settings-failed',
+      packages,
+      handlers,
+      matchingPackage,
+      appName: /^org\.smarttube(?:\.|$)/i.test(matchingPackage) ? 'SmartTube' : 'SnapTube',
+      settings
+    };
   }
 
   async installApk(apkFilePath, target = null) {
