@@ -284,6 +284,25 @@ app.post('/api/device/tweaks/animations', async (req, res) => {
   res.json(result);
 });
 
+// Diagnóstico local de recursos y perfil de fluidez reversible.
+app.get('/api/device/diagnostics', async (req, res) => {
+  try {
+    const result = await adbManager.getSmartDiagnostic();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/device/diagnostics/profile', async (req, res) => {
+  try {
+    const result = await adbManager.setFluencyProfile(req.body?.action);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 12. Tweaks: Densidad DPI
 app.post('/api/device/tweaks/density', async (req, res) => {
   const { density } = req.body;

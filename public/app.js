@@ -85,6 +85,12 @@ document.addEventListener('DOMContentLoaded', () => {
     btnTrimCaches: document.getElementById('btnTrimCaches'),
     btnRebootNormal: document.getElementById('btnRebootNormal'),
     btnRebootRecovery: document.getElementById('btnRebootRecovery'),
+    btnRunSmartDiagnostic: document.getElementById('btnRunSmartDiagnostic'),
+    smartDiagnosticStatus: document.getElementById('smartDiagnosticStatus'),
+    smartDiagnosticMetrics: document.getElementById('smartDiagnosticMetrics'),
+    smartDiagnosticFindings: document.getElementById('smartDiagnosticFindings'),
+    btnApplyFluencyProfile: document.getElementById('btnApplyFluencyProfile'),
+    btnRestoreFluencyProfile: document.getElementById('btnRestoreFluencyProfile'),
 
     // Debloat
     inputSearchPackage: document.getElementById('inputSearchPackage'),
@@ -743,6 +749,93 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // --- Modificaciones & Tweaks ---
+  function renderSmartDiagnostic(data) {
+    const metrics = [
+      ['RAM disponible', data.memory ? `${data.memory.availableMb} / ${data.memory.totalMb} MB (${data.memory.availablePercent}%)` : 'No disponible'],
+      ['Espacio libre', data.storage ? `${data.storage.freeMb} MB (${data.storage.freePercent}%)` : 'No disponible'],
+      ['Temperatura batería', data.batteryTemperatureC == null ? 'No disponible' : `${data.batteryTemperatureC.toFixed(1)} °C`],
+      ['Resolución / DPI', `${data.resolution || '—'} / ${data.density ? `${data.density} dpi` : '—'}`],
+      ['Apps instaladas', String(data.appCount ?? '—')],
+      ['Gateway', data.gateway || 'No disponible']
+    ];
+    el.smartDiagnosticMetrics.replaceChildren();
+    metrics.forEach(([label, value]) => {
+      const item = document.createElement('div');
+      item.className = 'diagnostic-metric';
+      const title = document.createElement('span');
+      title.className = 'diagnostic-metric-label';
+      title.textContent = label;
+      const result = document.createElement('span');
+      result.className = 'diagnostic-metric-value';
+      result.textContent = value;
+      item.append(title, result);
+      el.smartDiagnosticMetrics.appendChild(item);
+    });
+    el.smartDiagnosticMetrics.classList.remove('hidden');
+
+    el.smartDiagnosticFindings.replaceChildren();
+    (data.findings || []).forEach(finding => {
+      const item = document.createElement('div');
+      item.className = `diagnostic-finding is-${finding.level || 'unknown'}`;
+      const title = document.createElement('strong');
+      title.textContent = finding.title || 'Hallazgo';
+      const detail = document.createElement('span');
+      detail.textContent = ` — ${finding.detail || ''}`;
+      item.append(title, detail);
+      el.smartDiagnosticFindings.appendChild(item);
+    });
+    el.smartDiagnosticFindings.classList.remove('hidden');
+    el.smartDiagnosticStatus.innerText = `Análisis listo: ${data.model || 'Android TV'} · Android ${data.androidVersion || 'versión no disponible'}.`;
+    el.btnApplyFluencyProfile.disabled = !!data.profile?.active;
+    el.btnRestoreFluencyProfile.disabled = !data.profile?.active;
+  }
+
+  async function runSmartDiagnostic() {
+    if (!state.connectedDevice) return showToast('Conecta tu Android TV primero', 'error');
+    el.btnRunSmartDiagnostic.disabled = true;
+    el.smartDiagnosticStatus.innerText = 'Leyendo recursos y ajustes de la TV…';
+    try {
+      const res = await fetch('/api/device/diagnostics');
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || data.error || 'No se pudo completar el diagnóstico.');
+      renderSmartDiagnostic(data);
+    } catch (e) {
+      el.smartDiagnosticStatus.innerText = e.message || 'No se pudo leer el estado de la TV.';
+      showToast('Falló el diagnóstico de la TV', 'error');
+    } finally {
+      el.btnRunSmartDiagnostic.disabled = false;
+    }
+  }
+
+  async function changeFluencyProfile(action) {
+    if (!state.connectedDevice) return showToast('Conecta tu Android TV primero', 'error');
+    if (action === 'apply' && !confirm('Aplicar 0.5x a las tres escalas de animación. NeoSwitch guardará los valores actuales para que puedas restaurarlos. ¿Continuar?')) return;
+    el.btnApplyFluencyProfile.disabled = true;
+    el.btnRestoreFluencyProfile.disabled = true;
+    try {
+      const res = await fetch('/api/device/diagnostics/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      showToast(data.message || 'No se pudo actualizar el perfil', data.success ? 'success' : 'error');
+      if (!data.success) {
+        await runSmartDiagnostic();
+        return;
+      }
+      await runSmartDiagnostic();
+    } catch (e) {
+      el.smartDiagnosticStatus.innerText = 'No se pudo aplicar el perfil. Revisa la conexión ADB.';
+      showToast('Error al actualizar el perfil de fluidez', 'error');
+      el.btnApplyFluencyProfile.disabled = false;
+    }
+  }
+
+  el.btnRunSmartDiagnostic.addEventListener('click', runSmartDiagnostic);
+  el.btnApplyFluencyProfile.addEventListener('click', () => changeFluencyProfile('apply'));
+  el.btnRestoreFluencyProfile.addEventListener('click', () => changeFluencyProfile('restore'));
+
   // 1. Animaciones
   el.animButtons.forEach(btn => {
     btn.addEventListener('click', async () => {

@@ -12,6 +12,7 @@ const DOT_HOST_RE = /^(?=.{1,253}$)(?!-)[a-zA-Z0-9-]{1,63}(?:\.(?!-)[a-zA-Z0-9-]
 const DNS_BOOT_SCRIPT_PATH = '/data/adb/service.d/neoswitch-dns.sh';
 const DNS_BOOT_SCRIPT_MARKER = 'NeoSwitch TV - DNS anti-anuncios persistente';
 const LAUNCHER_STATE_PATH = path.join(__dirname, 'data', 'launcher-state.json');
+const PERFORMANCE_PROFILE_PATH = path.join(__dirname, 'data', 'performance-profile-state.json');
 const PROJECTIVY_HOME_COMPONENT = 'com.spocky.projengmenu/.ui.home.MainActivity';
 
 const DNS_PROVIDERS = {
@@ -354,6 +355,159 @@ class AdbManager {
     const val = String(scale);
     const cmd = `settings put global window_animation_scale ${val} && settings put global transition_animation_scale ${val} && settings put global animator_duration_scale ${val}`;
     return await this.shell(cmd, target);
+  }
+
+  readPerformanceProfileState() {
+    try {
+      return JSON.parse(fs.readFileSync(PERFORMANCE_PROFILE_PATH, 'utf8'));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  performanceProfileKey(device) {
+    return String(device || '').replace(/:\d+$/, '');
+  }
+
+  async getSmartDiagnostic(target = null) {
+    const dev = target || this.connectedDevice || await this.ensureDevice();
+    if (!dev) return { success: false, reason: 'no-device', message: 'Conecta la TV primero.' };
+
+    const commands = [
+      'cat /proc/meminfo',
+      'df -k /data',
+      'dumpsys battery',
+      'wm size',
+      'wm density',
+      'settings get global window_animation_scale',
+      'settings get global transition_animation_scale',
+      'settings get global animator_duration_scale',
+      'ip route get 1.1.1.1',
+      'pm list packages --user 0',
+      'pm list packages -d --user 0'
+    ];
+    const results = await Promise.all(commands.map(command => this.shell(command, dev)));
+    const [mem, disk, battery, size, density, windowScale, transitionScale, durationScale, route, apps, disabledApps] = results;
+    const valueFor = (text, key) => {
+      const match = (text || '').match(new RegExp(`^${key}:\\s+(\\d+)\\s+kB`, 'm'));
+      return match ? Number(match[1]) : null;
+    };
+    const totalKb = valueFor(mem.stdout, 'MemTotal');
+    let availableKb = valueFor(mem.stdout, 'MemAvailable');
+    if (availableKb == null) {
+      availableKb = ['MemFree', 'Buffers', 'Cached'].reduce((sum, key) => sum + (valueFor(mem.stdout, key) || 0), 0);
+    }
+    const diskLines = (disk.stdout || '').split('\n').map(line => line.trim()).filter(Boolean);
+    // Toybox may print the backing block device as the mountpoint, while other
+    // Android builds print /data. Select the data row by mountpoint or by the
+    // fact that df was explicitly asked to report /data.
+    const diskRow = diskLines.filter(line => /(?:^|\s)\/data(?:\s|$)/.test(line)).pop()
+      || diskLines.filter(line => /\d+%/.test(line) && !/^Filesystem\b/i.test(line)).pop();
+    let storage = null;
+    if (diskRow) {
+      const cols = diskRow.split(/\s+/);
+      const numbers = cols.slice(1).filter(value => /^\d+$/.test(value)).map(Number);
+      if (numbers.length >= 3) {
+        const [totalKbDisk, usedKbDisk, freeKbDisk] = numbers;
+        storage = { totalMb: Math.round(totalKbDisk / 1024), usedMb: Math.round(usedKbDisk / 1024), freeMb: Math.round(freeKbDisk / 1024), freePercent: Math.round(freeKbDisk / totalKbDisk * 100) };
+      }
+    }
+    const temperatureMatch = (battery.stdout || '').match(/temperature:\s*(\d+)/i);
+    const batteryTemperatureC = temperatureMatch ? Number(temperatureMatch[1]) / 10 : null;
+    const currentResolution = (size.stdout || '').match(/(?:Physical|Override) size:\s*(\d+x\d+)/);
+    const currentDensity = (density.stdout || '').match(/(?:Physical|Override) density:\s*(\d+)/);
+    const gateway = (route.stdout || '').match(/\bvia\s+([0-9.]+)/)
+      || (route.stdout || '').match(/\bdefault\s+([0-9.]+)/);
+    const animationScales = {
+      window: (windowScale.stdout || '').trim(),
+      transition: (transitionScale.stdout || '').trim(),
+      duration: (durationScale.stdout || '').trim()
+    };
+    const packageCount = (apps.stdout || '').split('\n').filter(line => line.startsWith('package:')).length;
+    const disabledCount = (disabledApps.stdout || '').split('\n').filter(line => line.startsWith('package:')).length;
+    const profileState = this.readPerformanceProfileState()[this.performanceProfileKey(dev)] || null;
+    const findings = [];
+
+    if (totalKb && availableKb != null) {
+      const freePercent = Math.round(availableKb / totalKb * 100);
+      if (freePercent < 12) findings.push({ level: 'warning', title: 'RAM disponible baja', detail: `${Math.round(availableKb / 1024)} MB libres de ${Math.round(totalKb / 1024)} MB. Cierra apps recientes si el menú se traba.` });
+      else findings.push({ level: 'good', title: 'RAM', detail: `${Math.round(availableKb / 1024)} MB disponibles de ${Math.round(totalKb / 1024)} MB.` });
+    } else findings.push({ level: 'unknown', title: 'RAM', detail: 'Android no expuso el dato de memoria.' });
+
+    if (storage) {
+      if (storage.freePercent < 15) findings.push({ level: 'warning', title: 'Almacenamiento casi lleno', detail: `${storage.freeMb} MB libres de ${storage.totalMb} MB en /data.` });
+      else findings.push({ level: 'good', title: 'Almacenamiento', detail: `${storage.freeMb} MB libres de ${storage.totalMb} MB en /data.` });
+    } else findings.push({ level: 'unknown', title: 'Almacenamiento', detail: 'Android no expuso el espacio de /data.' });
+
+    if (batteryTemperatureC != null) {
+      findings.push({ level: batteryTemperatureC >= 45 ? 'warning' : 'good', title: 'Temperatura de batería', detail: `${batteryTemperatureC.toFixed(1)} °C${batteryTemperatureC >= 45 ? '; deja enfriar el Chromecast antes de exigirle más.' : '.'}` });
+    }
+    if (storage && storage.freePercent < 15) findings.push({ level: 'action', title: 'Sugerencia', detail: 'Libera espacio borrando descargas o apps que ya no uses; evita limpiar datos de apps de streaming.' });
+    if ([animationScales.window, animationScales.transition, animationScales.duration].some(value => value && Number(value) > 0.5)) {
+      findings.push({ level: 'action', title: 'Perfil de fluidez disponible', detail: 'Bajar las tres escalas de animación a 0.5x hace más ágil la navegación. Se guardará el valor actual para restaurarlo.' });
+    }
+    if (findings.every(item => item.level === 'good' || item.level === 'unknown')) {
+      findings.push({ level: 'good', title: 'Sin cuello de botella evidente', detail: 'No encontré una alerta clara en RAM, espacio o temperatura. No aplicaré cambios sin que elijas un perfil.' });
+    }
+
+    return {
+      success: true,
+      device: dev,
+      model: this.deviceInfo?.model || 'Android TV',
+      androidVersion: this.deviceInfo?.androidVersion || null,
+      memory: totalKb && availableKb != null ? { totalMb: Math.round(totalKb / 1024), availableMb: Math.round(availableKb / 1024), availablePercent: Math.round(availableKb / totalKb * 100) } : null,
+      storage,
+      batteryTemperatureC,
+      resolution: (size.stdout || '').match(/Override size:\s*(\d+x\d+)/)?.[1] || currentResolution?.[1] || null,
+      density: Number((density.stdout || '').match(/Override density:\s*(\d+)/)?.[1] || currentDensity?.[1]) || null,
+      gateway: gateway?.[1] || null,
+      appCount: packageCount,
+      disabledAppCount: disabledCount,
+      animationScales,
+      profile: profileState ? { active: true, scale: profileState.scale, savedAt: profileState.savedAt } : { active: false },
+      findings
+    };
+  }
+
+  async setFluencyProfile(action, target = null) {
+    const dev = target || this.connectedDevice || await this.ensureDevice();
+    if (!dev) return { success: false, reason: 'no-device', message: 'Conecta la TV primero.' };
+    const values = await Promise.all([
+      this.shell('settings get global window_animation_scale', dev),
+      this.shell('settings get global transition_animation_scale', dev),
+      this.shell('settings get global animator_duration_scale', dev)
+    ]);
+    const scales = values.map(result => (result.stdout || '').trim());
+    if (scales.some(value => !/^\d+(?:\.\d+)?$/.test(value))) {
+      return { success: false, reason: 'settings-unavailable', message: 'No pude leer las escalas actuales para crear una copia reversible.' };
+    }
+
+    const states = this.readPerformanceProfileState();
+    const profileKey = this.performanceProfileKey(dev);
+    if (action === 'apply') {
+      if (!states[profileKey]) {
+        states[profileKey] = { original: scales, scale: '0.5', savedAt: new Date().toISOString() };
+        fs.mkdirSync(path.dirname(PERFORMANCE_PROFILE_PATH), { recursive: true });
+        fs.writeFileSync(PERFORMANCE_PROFILE_PATH, JSON.stringify(states, null, 2));
+      }
+      const result = await this.setAnimationsSpeed(0.5, dev);
+      return { success: result.success, message: result.success ? 'Perfil de fluidez aplicado a 0.5x. Puedes restaurar las escalas originales desde aquí.' : result.stderr || result.stdout || 'No se pudo aplicar el perfil.' };
+    }
+    if (action === 'restore') {
+      const saved = states[profileKey];
+      if (!saved?.original || saved.original.length !== 3) return { success: false, reason: 'no-backup', message: 'No hay un perfil guardado para restaurar.' };
+      if (saved.original.some(value => !/^\d+(?:\.\d+)?$/.test(value))) {
+        return { success: false, reason: 'invalid-backup', message: 'La copia guardada no contiene valores seguros para restaurar.' };
+      }
+      const [window, transition, duration] = saved.original;
+      const result = await this.shell(`settings put global window_animation_scale ${window} && settings put global transition_animation_scale ${transition} && settings put global animator_duration_scale ${duration}`, dev);
+      if (result.success) {
+        delete states[profileKey];
+        fs.writeFileSync(PERFORMANCE_PROFILE_PATH, JSON.stringify(states, null, 2));
+      }
+      return { success: result.success, message: result.success ? 'Se restauraron las escalas originales.' : result.stderr || result.stdout || 'No se pudieron restaurar las escalas.' };
+    }
+    return { success: false, reason: 'invalid-action', message: 'Acción de perfil no reconocida.' };
   }
 
   async setDensity(density, target = null) {

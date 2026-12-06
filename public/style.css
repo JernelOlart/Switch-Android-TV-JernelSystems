@@ -985,6 +985,58 @@ h1, h2, h3, h4 {
   gap: 20px;
 }
 
+.smart-diagnostic-card {
+  grid-column: 1 / -1;
+}
+
+.diagnostic-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+}
+
+.diagnostic-metric {
+  padding: 12px 14px;
+  border: 1px solid var(--color-mist);
+  border-radius: 12px;
+  background: var(--color-snow);
+}
+
+.diagnostic-metric-label {
+  display: block;
+  color: var(--color-smoke);
+  font-size: 12px;
+}
+
+.diagnostic-metric-value {
+  display: block;
+  margin-top: 4px;
+  font-weight: 600;
+}
+
+.diagnostic-finding {
+  padding: 10px 12px;
+  border-left: 3px solid var(--color-mist);
+  background: var(--color-snow);
+  border-radius: 6px;
+}
+
+.diagnostic-finding + .diagnostic-finding {
+  margin-top: 8px;
+}
+
+.diagnostic-finding.is-warning {
+  border-left-color: #e9a23b;
+}
+
+.diagnostic-finding.is-action {
+  border-left-color: #35a7a0;
+}
+
+.diagnostic-finding.is-good {
+  border-left-color: #6caa54;
+}
+
 .tweak-card {
   background: var(--color-paper);
   border: 1px solid var(--color-mist);

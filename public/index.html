@@ -253,6 +253,27 @@
     <!-- ============================================== -->
     <section class="tab-content" id="tab-tweaks">
       <div class="tweaks-grid">
+
+        <div class="tweak-card smart-diagnostic-card">
+          <div class="tweak-card-header">
+            <div class="tweak-icon" aria-hidden="true">⚡</div>
+            <div>
+              <h4>Diagnóstico Inteligente</h4>
+              <p>Revisa RAM, almacenamiento, temperatura, resolución y apps. Te propone cambios concretos y deja intacto el sistema hasta que tú elijas aplicarlos.</p>
+            </div>
+          </div>
+          <div class="tweak-card-body">
+            <button class="btn btn-primary" id="btnRunSmartDiagnostic">Analizar mi TV</button>
+            <p class="tweak-note" id="smartDiagnosticStatus">Conecta la TV y ejecuta el análisis para ver su estado.</p>
+            <div class="diagnostic-metrics hidden" id="smartDiagnosticMetrics"></div>
+            <div class="diagnostic-findings hidden" id="smartDiagnosticFindings"></div>
+            <div class="button-toggle-group">
+              <button class="btn btn-sm btn-cyan" id="btnApplyFluencyProfile" disabled>Aplicar perfil de fluidez (0.5x)</button>
+              <button class="btn btn-sm btn-outline" id="btnRestoreFluencyProfile" disabled>Restaurar valores anteriores</button>
+            </div>
+            <p class="tweak-note">El perfil solo modifica las tres escalas de animación; NeoSwitch guarda sus valores originales por dispositivo para revertirlo.</p>
+          </div>
+        </div>
         
         <!-- Tarjeta 1: Optimización de Animaciones -->
         <div class="tweak-card">

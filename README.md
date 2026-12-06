@@ -35,6 +35,8 @@ Herramienta avanzada de auditoría, escaneo de red Wi-Fi, optimización y modifi
    - **Límite de Procesos en Segundo Plano**: Optimización de memoria RAM para TVs de 1GB/2GB.
 
 3. **Modificaciones de Sistema & Tweaks de Rendimiento**:
+   - **Diagnóstico Inteligente**: Lectura de RAM disponible, almacenamiento, temperatura de batería, resolución, DPI, gateway y apps; genera hallazgos sin cambiar ajustes automáticamente.
+   - **Perfil de Fluidez Reversible**: Aplica animaciones a `0.5x`, guarda los valores originales por TV y permite restaurarlos desde el panel.
    - **Velocidad de Animaciones**: Aceleración de interfaz a `0.5x` o `0x` (instantáneo) para eliminar retrasos de menú.
    - **Densidad de Pantalla (DPI)**: Personalización o presets (`240`, `280`, `320`, `400` DPI).
    - **Resolución Forzada (wm size)**: Modificación forzada a 1080p, 4K UHD o 720p.
